@@ -170,9 +170,11 @@ static void run_tests_part1(Instance* instance, const ICUUID& uuid,
         CHECK(!ic->inputPanel().candidateList());
     }
 
-    // ---- Shift+letter is an inline uppercase literal segment ----
+    // ---- Shift+letter arrives normalized as uppercase (fcitx5 testfrontend
+    // turns "Shift+n" into lowercase n, while real frontends deliver "N");
+    // it becomes an inline uppercase literal segment ----
     frontend->call<ITestFrontend::pushCommitExpectation>("N");
-    type(instance, uuid, {"Shift+n", "Return"});
+    type(instance, uuid, {"N", "Return"});
 
     // ---- config hot reload via inotify ----
     // With the composition "n" open, rewrite config.json the way
