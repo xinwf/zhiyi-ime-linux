@@ -5,6 +5,7 @@
 // Fcitx key events / display primitives to and from that engine.
 #include <fcitx/candidate.h>
 #include <fcitx/fcitx.h>
+#include <fcitx/frontend.h>
 #include <fcitx/ime.h>
 #include <fcitx/instance.h>
 #include <fcitx/ui.h>
@@ -47,19 +48,11 @@ std::string installed_data_dir() {
 }
 
 zhiyi::Key make_key(FcitxKeySym sym, unsigned int state, bool english) {
+    (void)english;
     zhiyi::Key key;
     key.ctrl = (state & FcitxKeyState_Ctrl) != 0;
     key.alt = (state & FcitxKeyState_Alt) != 0;
     key.shift = (state & FcitxKeyState_Shift) != 0;
-
-    if (english && sym >= 0x20 && sym <= 0x7e) {
-        // Every printable ASCII key is a literal character in English mode:
-        // no digit-candidate selection, no -/= page turning, no punctuation
-        // mapping. The engine commits it verbatim.
-        key.kind = zhiyi::KeyKind::kChar;
-        key.ch = static_cast<char>(sym);
-        return key;
-    }
 
     if (sym >= FcitxKey_a && sym <= FcitxKey_z) {
         key.kind = zhiyi::KeyKind::kChar;
@@ -80,12 +73,20 @@ zhiyi::Key make_key(FcitxKeySym sym, unsigned int state, bool english) {
             case FcitxKey_KP_Space: key.kind = zhiyi::KeyKind::kSpace; break;
             case FcitxKey_Prior:
             case FcitxKey_KP_Prior:
-            case FcitxKey_Up:
-            case FcitxKey_minus: key.kind = zhiyi::KeyKind::kPageUp; break;
+            case FcitxKey_Up: key.kind = zhiyi::KeyKind::kPageUp; break;
             case FcitxKey_Next:
             case FcitxKey_KP_Next:
-            case FcitxKey_Down:
-            case FcitxKey_equal: key.kind = zhiyi::KeyKind::kPageDown; break;
+            case FcitxKey_Down: key.kind = zhiyi::KeyKind::kPageDown; break;
+            case FcitxKey_Left: key.kind = zhiyi::KeyKind::kLeft; break;
+            case FcitxKey_Right: key.kind = zhiyi::KeyKind::kRight; break;
+            case FcitxKey_Delete: key.kind = zhiyi::KeyKind::kDelete; break;
+            case FcitxKey_Home: key.kind = zhiyi::KeyKind::kHome; break;
+            case FcitxKey_End: key.kind = zhiyi::KeyKind::kEnd; break;
+            case FcitxKey_minus:
+            case FcitxKey_equal:
+                key.kind = zhiyi::KeyKind::kChar;
+                key.ch = static_cast<char>(sym);
+                break;
             default:
                 if (sym >= 0x20 && sym <= 0x7e) {
                     key.kind = zhiyi::KeyKind::kChar;
@@ -155,6 +156,9 @@ static void* ZhiyiCreate(FcitxInstance* instance) {
         FcitxLog(WARNING, "Zhiyi IME: dictionary not found in %s",
                  installed_data_dir().c_str());
     }
+    // Fcitx 4 commits are pending until the callback returns, so the caret
+    // cannot be moved between an auto-paired opening/closing symbol.
+    addon->engine.set_caret_move_supported(false);
 
     FcitxIMIFace iface;
     std::memset(&iface, 0, sizeof(iface));
@@ -169,7 +173,26 @@ static void* ZhiyiCreate(FcitxInstance* instance) {
             return IRV_TO_PROCESS;
         }
         if (addon->shift_down) addon->shift_used = true;
-        const zhiyi::Key key = make_key(sym, state, addon->engine.english());
+        zhiyi::Key key = make_key(sym, state, addon->engine.english());
+        FcitxInputContext* ic = FcitxInstanceGetCurrentIC(addon->instance);
+        if (ic) {
+            char* surrounding = nullptr;
+            unsigned int cursor = 0;
+            unsigned int anchor = 0;
+            if (FcitxInstanceGetSurroundingText(addon->instance, ic, &surrounding,
+                                                &cursor, &anchor) &&
+                surrounding) {
+                const std::string text(surrounding);
+                if (cursor <= text.size() &&
+                    (text.empty() ||
+                     (static_cast<unsigned char>(text[cursor]) & 0xC0) != 0x80)) {
+                    key.has_surrounding = true;
+                    key.surrounding_before = text.substr(0, cursor);
+                    key.surrounding_after = text.substr(cursor);
+                }
+                std::free(surrounding);
+            }
+        }
         const auto result = addon->engine.process(key);
         if (!result.commit.empty()) {
             if (addon->engine.english()) {
@@ -177,9 +200,6 @@ static void* ZhiyiCreate(FcitxInstance* instance) {
             }
             return write_commit(addon, result.commit);
         }
-        // English mode forwards any remaining (non-printable) key untouched;
-        // never redraw the input window here or it stays open as a status box.
-        if (addon->engine.english()) return IRV_TO_PROCESS;
         // IRV_FLAG_UPDATE_CANDIDATE_WORDS makes fcitx call GetCandWords,
         // which then returns IRV_DISPLAY_CANDWORDS so the window is redrawn.
         if (result.consumed) return static_cast<INPUT_RETURN_VALUE>(zhiyi::kStateChangeResult);
@@ -192,8 +212,9 @@ static void* ZhiyiCreate(FcitxInstance* instance) {
         if ((sym == FcitxKey_Shift_L || sym == FcitxKey_Shift_R) && addon->shift_down &&
             !addon->shift_used) {
             addon->shift_down = false;
-            const auto result = addon->engine.process(
-                zhiyi::Key{zhiyi::KeyKind::kToggleEnglish, 0, false, false, false});
+            zhiyi::Key toggle;
+            toggle.kind = zhiyi::KeyKind::kToggleEnglish;
+            const auto result = addon->engine.process(toggle);
             if (!result.commit.empty()) return write_commit(addon, result.commit);
             // Entering English mode closes the input window. Returning a
             // display result here leaves the (now empty) box on screen.
@@ -210,9 +231,8 @@ static void* ZhiyiCreate(FcitxInstance* instance) {
         // Nothing to show: English mode, or a composition that was just
         // cleared (Esc / commit / reset). IRV_CLEAN closes the window rather
         // than painting an empty box that follows the caret around.
-        if (addon->engine.english() ||
-            (addon->engine.preedit().empty() &&
-             addon->engine.candidate_count() == 0)) {
+        if (addon->engine.preedit().empty() &&
+            addon->engine.candidate_count() == 0) {
             return static_cast<INPUT_RETURN_VALUE>(zhiyi::kDismissWindowResult);
         }
         FcitxInputState* input = FcitxInstanceGetInputState(addon->instance);
@@ -230,13 +250,18 @@ static void* ZhiyiCreate(FcitxInstance* instance) {
                                                                 : CLH_Vertical);
 
         std::size_t index = 0;
+        const int highlight = addon->engine.highlight();
         for (const auto& candidate : addon->engine.visible_candidates()) {
             FcitxCandidateWord word;
             std::memset(&word, 0, sizeof(word));
-            word.strWord = strdup(candidate.text.c_str());
-            // No strExtra: the pinyin code appended to every candidate is
-            // visual noise. FcitxCandidateWordFree skips NULL extras.
-            word.strExtra = nullptr;
+            std::string shown = candidate.display.empty()
+                                    ? candidate.text
+                                    : candidate.display;
+            if (highlight == static_cast<int>(index)) shown = "▸ " + shown;
+            word.strWord = strdup(shown.c_str());
+            word.strExtra = candidate.comment.empty()
+                                ? nullptr
+                                : strdup(candidate.comment.c_str());
             word.wordType = MSG_CODE;
             word.extraType = MSG_TIPS;
             word.owner = addon;
@@ -255,7 +280,11 @@ static void* ZhiyiCreate(FcitxInstance* instance) {
                 if (!holder || !holder->addon) return IRV_TO_PROCESS;
                 ZhiyiAddon* addon = holder->addon;
                 const std::string text = addon->engine.select_visible(holder->index);
-                if (text.empty()) return IRV_TO_PROCESS;
+                if (text.empty()) {
+                    // Symbol category navigation changed the composition;
+                    // redraw the candidate window.
+                    return static_cast<INPUT_RETURN_VALUE>(zhiyi::kStateChangeResult);
+                }
                 return write_commit(addon, text);
             };
             FcitxCandidateWordAppend(list, &word);

@@ -23,26 +23,70 @@ DEFAULTS = {
     "fuzzy": 0,
     "shuangpin": "",
     "layout": "vertical",
+    "typo_correction": True,
+    "page_up_keys": "-",
+    "page_down_keys": "=",
+    "phrase_enable": True,
+    "phrase_builtin_time": True,
+    "slash_symbols": True,
+    "backspace_hold_guard": True,
+    "u_mode": True,
+    "v_mode": True,
+    "emoji_candidates": True,
+    "symbol_follow": True,
+    "user_learning": True,
+    "user_dict_enable": True,
+    "auto_pair": False,
+    "auto_space": True,
+    "next_words": True,
+    "learning_chinese_target": "",
+    "learning_english_target": "",
 }
 
 FUZZY_BITS = {
     "z_zh": 1, "c_ch": 2, "s_sh": 4, "n_l": 8,
-    "an_ang": 16, "en_eng": 32, "in_ing": 64,
+    "l_r": 128, "f_h": 256,
+    "an_ang": 16, "en_eng": 32, "in_ing": 64, "wang_huang": 512,
 }
-SHUANGPIN = {"", "xiaohe", "ziranma", "microsoft", "sogou", "abc"}
+FUZZY_PRESETS = {
+    "chuan_yu": 1 | 2 | 4 | 8,
+    "liang_hu": 8 | 16 | 32 | 64,
+    "jiang_zhe": 1 | 2 | 4 | 16 | 32 | 64,
+    "min_tai": 1 | 2 | 4 | 16 | 32 | 64,
+    "guang_dong": 1 | 2 | 4 | 16 | 32 | 64 | 128 | 256 | 512,
+}
+SHUANGPIN = {"", "xiaohe", "ziranma", "microsoft", "sogou", "abc", "shoudao"}
 LAYOUTS = ("vertical", "horizontal")
 
 HELP = """可选配置项：
   page_size            候选个数 1..10（默认 9）
-  fuzzy                模糊音位掩码，或用位名相加：%s
+  fuzzy                模糊音位掩码，或用位名/地区预设：%s / %s
   shuangpin            双拼方案：%s（空=全拼）
   layout               候选窗布局：%s（默认竖排）
   chinese_punctuation  中文标点 0/1
   full_shape           全角 0/1
-  enable_initials      简拼 0/1
+  enable_initials      简拼/混拼 0/1
   enable_sentence      组句 0/1
   default_english      默认英文 0/1
-""" % (", ".join(FUZZY_BITS), ", ".join(sorted(x for x in SHUANGPIN if x)), "/".join(LAYOUTS))
+  typo_correction      拼音纠错 0/1
+  page_up_keys         上一页按键（默认 -）
+  page_down_keys       下一页按键（默认 =）
+  phrase_enable        快捷短语 0/1
+  phrase_builtin_time  内置日期时间星期 0/1
+  slash_symbols        斜杠打开符号菜单 0/1
+  backspace_hold_guard 长按退格只删拼音 0/1
+  u_mode / v_mode      U 模式 / V 模式 0/1
+  emoji_candidates     符号与表情候选 0/1
+  symbol_follow        词后跟随符号/emoji 0/1
+  user_learning        候选学习 0/1
+  user_dict_enable     用户词库 0/1
+  auto_pair            成对符号 0/1
+  auto_space           英文与汉字间自动空格 0/1
+  next_words           联想词 0/1
+  learning_chinese_target / learning_english_target
+                       学习模式语言包目标语言（空=关闭）
+""" % (", ".join(FUZZY_BITS), ", ".join(FUZZY_PRESETS),
+       ", ".join(sorted(x for x in SHUANGPIN if x)), "/".join(LAYOUTS))
 
 
 def config_path():
@@ -131,6 +175,8 @@ def coerce(key, value):
     if key == "fuzzy":
         if value in FUZZY_BITS:
             return FUZZY_BITS[value]
+        if value in FUZZY_PRESETS:
+            return FUZZY_PRESETS[value]
         return int(value, 0)
     if key == "shuangpin":
         if value not in SHUANGPIN:

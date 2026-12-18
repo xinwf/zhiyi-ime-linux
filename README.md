@@ -41,12 +41,13 @@ git 快照。用 Fcitx 4 可以做到「装完 `fcitx -r` 就能用」，同时�
 
 | 资产 | 复用方式 |
 |---|---|
-| 146 万条拼音词库 (`pinyin.dict.db.zip`) | 构建期由 `scripts/build_dictionary.py` 转成 Linux 二进制索引 |
-| 拼音/双拼方案 `schemas/*.schema.json` | 原样随包安装，运行时直接解析双拼映射 |
-| 合法音节集合 (`spellings` 表) | 生成 `zhiyi.syllables`，供音节切分使用 |
-| `default.json` / `themes.json` / `punctuation.json` / 英文词表 | 原样随包安装 |
-| 二进制词典的设计（定宽 POD + mmap + 前缀/简拼索引） | 按 `docs/dictionary.md` 的思路重新实现为自描述格式 |
-| 组句、简拼、模糊音、自学习、中文标点、双拼的产品行为 | 按上游文档与 schema 实现 |
+| 146 万条拼音词库 (`pinyin.dict.db.zip`) | 构建期由 `scripts/build_dictionary.py` 转成 Linux 二进制索引，并用上游 `repair_pinyin_dictionary.py` 修复 3.4 万条音节切分 |
+| 补充词表 / 字母词表 / U 模式字表 | `pinyin_additions.tsv`、`pinyin_letter_words.tsv`、`uv_chars.tsv` 随包使用 |
+| 拼音/双拼方案 `schemas/*.schema.json` | 原样随包安装（含首道双拼），运行时直接解析双拼映射 |
+| 合法音节集合 (`spellings` 表) | 生成 `zhiyi.syllables`，供音节切分与读音闸门使用 |
+| `default.json` / `themes.json` / `punctuation.json` / `symbols.json` / 英文词表 | 原样随包安装 |
+| 二进制词典的设计（定宽 POD + mmap + 拼音/短码混合索引） | 重新实现为带音节边界与短键索引的自描述格式 |
+| 组句、简拼/混拼、模糊音、纠错、U/V 模式、符号菜单、短语、自学习、中文标点、双拼的产品行为 | 按上游文档与 schema 实现 |
 
 Windows 版的 TSF/IMM 前端、命名管道 + IOCP、Direct2D 候选窗、Win32 设置程序、
 NSIS 安装器、WinHTTP/BCrypt 更新、DirectML 推理在本移植中**不复用**：
@@ -59,9 +60,12 @@ NSIS 安装器、WinHTTP/BCrypt 更新、DirectML 推理在本移植中**不复�
    │  src/fcitx/zhiyi_addon.cpp     —— Fcitx 4 适配层
    │  src/fcitx5/zhiyi_addon.cpp    —— Fcitx 5 适配层（keyEvent → 引擎 → commit/preedit）
    ▼
-src/core/engine.cpp     —— 会话状态、候选生成、组句、自学习、标点
-   ├── dictionary.cpp   —— mmap 只读索引（全拼 / 首字母两套）
-   ├── pinyin.cpp       —— 音节切分、模糊音变体、双拼转换
+src/core/engine.cpp     —— 会话状态、候选生成、组句、纠错、U/V、符号、短语、自学习、标点
+   ├── dictionary.cpp   —— mmap 只读索引（全拼 + 音节边界 + 短码混合索引）
+   ├── pinyin.cpp       —— 音节切分、模糊音变体、双拼读音闸门/混打/读音解析
+   ├── u_mode/v_mode    —— U 模式笔画/部件查字、V 模式数字/日期/算式
+   ├── punctuation/phrases/symbols —— 自定义标点、快捷短语、符号/emoji 菜单
+   ├── glossary/next_words         —— 学习模式语言包、可插拔联想数据源
    └── config.cpp       —— XDG 配置 (nlohmann/json)
    ▲
 data/                   —— 构建期从上游词库生成的二进制词典
@@ -73,15 +77,22 @@ data/                   —— 构建期从上游词库生成的二进制词典
 
 ## 功能
 
-- 全拼、首字母简拼、模糊音（7 组）、5 种双拼方案
-- 整词精确匹配、未输完的前缀补全、逐音节组句、部分选择（选单字后继续输入剩余拼音）
-- 候选翻页、数字 / 空格选词、回车上屏原始编码、退格、Esc 清空
-- 中文标点、全角、轻按 Shift 切换中英文
-- 用户词频自学习（`$XDG_DATA_HOME/zhiyi/user.tsv`）
-- 候选数、候选窗横排/竖排、中文标点、模糊音、双拼等可配置
+- **拼音输入**：全拼、简拼/混拼（`wsyige` → 我是一个）、10 组模糊音（含 `l=r`、`f=h`、`wang=huang`）、拼音纠错（相邻键/打反/漏打/多打，不改第 1 位）
+- **双拼**：小鹤/自然码/微软/搜狗/ABC/首道 6 种方案；读音闸门（`fhan` 不出“反感”，`xm` 不出“西安”）、双拼简拼混打（`zgrm` → 中国人民）、最后单键补全（`vuq` → 竹签）
+- **候选与组句**：整词精确、前缀补全、多音节路径组句（按词频与词数惩罚）、同音长句分页、部分选择、长拼音后续页、字母词（`upan` → U盘）置顶
+- **纠错**：全拼 ≥4 字母时给出改一键的候选，可标记改动位置（`preedit_for_visible`）
+- **快捷短语**：搜狗 `phrases.ini` / Rime `custom_phrase.txt`，多行、日期变量、置位；内置日期/时间/星期（`rq`/`sj`/`xq`）
+- **U/V 模式**：U 模式笔画与部件查字（`uspnp` → 少，候选带读音）；V 模式中文数字、金额、日期时间、算式、Unicode/GB18030 查码；`uu` 打开符号菜单
+- **符号与候选跟随**：`/` 或 `uu` 打开符号/emoji 分类菜单；`shang` 的“上”后跟 ↑、`dui` 的“对”后跟 √，每页最多半数符号
+- **标点与交互**：自定义标点表（用户覆盖 `$XDG_DATA_HOME/zhiyi/punctuation.json`）、成对符号、英文单词与汉字间自动空格、成对大写字母段（`nihaoW` → 你好W）、翻页键可配置
+- **选词与学习**：数字/空格选词、翻页键与方向键、回车上屏原始编码、长按退格只删拼音、退格撤销刚上屏的学习
+- **用户词库**：`user.tsv` 词频、按编码偏好、手动固定顺序、用户词增删与导入导出、敏感输入框不学习
+- **英文**：英文模式单词补全、中英文自动空格、中文模式回车上屏英文计入英文词库
+- **扩展接口**：学习模式语言包（`<data>/glossary/zh-<lang>.tsv`、`en-<lang>.tsv`，Ctrl+数字上屏译文）、联想数据源（`<data>/next_words.tsv`，方向键高亮 + 空格选词）；无数据包时自动关闭/降级
 
-未移植（Windows 版特有或依赖未公开组件）：Laya 上文推荐模型、离线翻译、
-语音输入、任务栏菜单、自动更新、备份迁移 GUI、IMM 兼容层。
+未移植（Windows 版特有、依赖模型或未公开组件）：辅助码、五笔、Laya 上文推荐
+ONNX 模型、离线翻译模型、语音输入、任务栏菜单、自动更新、备份迁移 GUI、
+IMM 兼容层。
 
 已知限制：
 
@@ -91,9 +102,12 @@ data/                   —— 构建期从上游词库生成的二进制词典
     默认 `Shift_L`）或 `Ctrl+Space` 在核心层切换整个输入法的激活状态，与本机
     其它 fcitx5 输入法一致；知意插件内不再做英文子模式，配置里的
     `default_english` 仅对 fcitx4 生效。
-- 简拼索引由上游 `syllable_ids` 字段生成，个别词条切分有误，因此简拼候选
-  排在全拼候选之后；全拼与组句不受影响。
-- 打包体积主要来自 46 MiB 二进制词典（约 72 万条主索引 + 72 万条简拼索引）。
+- 成对符号需要客户端提供光标前后文本（Fcitx 5 `SurroundingText`），并且只
+  在 Fcitx 5 生效；Fcitx 4 的提交是延迟的、无法把光标移回括号中间。
+- 学习模式与联想不内置模型/语言包，需按上述 TSV 格式自行提供数据；无数据时
+  候选不显示译文、也不出现联想词。
+- 打包体积主要来自约 100 MiB 原始二进制词典（146 万条主索引 + 短码混合索引），
+  安装包约 30–40 MB。
 
 ## 构建（不需要 root）
 
@@ -127,7 +141,10 @@ cmake --build build -j$(nproc)
 ```
 
 `zhiyi-query` 的按键转义：`\B` 退格、`\R` 回车、`\E` Esc、`\S` 空格、
-`\N`/`\P` 翻页、`\T` 切换中英文；`--expect` / `--expect-commit` 用于断言。
+`\N`/`\P` 翻页、`\T` 切换中英文、`\L`/`\I` 左右方向键、`\U`/`\D` 上下方向键、
+`\C` 下一个键带 Ctrl；`--expect` / `--expect-commit` / `--reject` 用于断言，
+`--surround-before` / `--surround-after` 用于模拟客户端光标前后文本，
+`--sensitive` 模拟密码框。
 
 强制只编某一端（模拟单框架机器）：
 

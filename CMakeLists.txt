@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(zhiyi-ime VERSION 0.2.0 LANGUAGES CXX)
+project(zhiyi-ime VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -48,16 +48,35 @@ endif()
 # treated as "not available" so AUTO keeps the Fcitx 4 build on such hosts.
 set(ZHIYI_FCITX5_SYSROOT "${CMAKE_SOURCE_DIR}/.deps/sysroot" CACHE PATH
     "Root containing usr/include/Fcitx5 (scripts/fetch-sdk.sh)")
-if(EXISTS "${ZHIYI_FCITX5_SYSROOT}/usr")
-    # Make any CMake packages unpacked by fetch-sdk.sh (e.g. Fcitx5Core /
-    # Fcitx5Module on hosts without the distro dev packages) discoverable.
-    list(APPEND CMAKE_PREFIX_PATH "${ZHIYI_FCITX5_SYSROOT}/usr")
+set(ZHIYI_FCITX5_FOUND FALSE)
+if(NOT "${ZHIYI_ENABLE_FCITX5}" STREQUAL "OFF")
+    if(EXISTS "${ZHIYI_FCITX5_SYSROOT}/usr")
+        # Only use the fetched sysroot when it actually contains the shared
+        # libraries (a partial/interrupted fetch leaves dangling symlinks and
+        # its CMake package files fail hard on missing imported targets).
+        set(_zhiyi_fcitx5_sysroot_usable FALSE)
+        file(GLOB _zhiyi_fcitx5_core_libs
+            "${ZHIYI_FCITX5_SYSROOT}/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}/libFcitx5Core.so.*")
+        foreach(_lib ${_zhiyi_fcitx5_core_libs})
+            if(EXISTS "${_lib}" AND NOT IS_SYMLINK "${_lib}")
+                set(_zhiyi_fcitx5_sysroot_usable TRUE)
+            endif()
+        endforeach()
+        if(_zhiyi_fcitx5_sysroot_usable)
+            # Make any CMake packages unpacked by fetch-sdk.sh (e.g.
+            # Fcitx5Core / Fcitx5Module on hosts without the distro dev
+            # packages) discoverable.
+            list(APPEND CMAKE_PREFIX_PATH "${ZHIYI_FCITX5_SYSROOT}/usr")
+        endif()
+    endif()
+    find_package(Fcitx5Core QUIET)
+    set(ZHIYI_FCITX5_FOUND ${Fcitx5Core_FOUND})
+    # Optional: fcitx5's testfrontend module enables the in-process end-to-end
+    # test of the fcitx5 addon (tools/zhiyi_fcitx5_test.cpp).
+    if(Fcitx5Core_FOUND)
+        find_package(Fcitx5Module QUIET COMPONENTS TestFrontend)
+    endif()
 endif()
-find_package(Fcitx5Core QUIET)
-set(ZHIYI_FCITX5_FOUND ${Fcitx5Core_FOUND})
-# Optional: fcitx5's testfrontend module enables the in-process end-to-end
-# test of the fcitx5 addon (tools/zhiyi_fcitx5_test.cpp).
-find_package(Fcitx5Module QUIET COMPONENTS TestFrontend)
 
 macro(zhiyi_resolve_framework OPTION FOUND ERROR_HINT)
     if("${${OPTION}}" STREQUAL "AUTO")
@@ -87,7 +106,7 @@ message(STATUS "Zhiyi IME front ends: Fcitx4=${ZHIYI_ENABLE_FCITX4} Fcitx5=${ZHI
 set(ZHIYI_GENERATED_DATA "${CMAKE_BINARY_DIR}/data")
 set(ZHIYI_DICT_FILES
     "${ZHIYI_GENERATED_DATA}/zhiyi.dict.bin"
-    "${ZHIYI_GENERATED_DATA}/zhiyi.initials.bin"
+    "${ZHIYI_GENERATED_DATA}/zhiyi.short.bin"
     "${ZHIYI_GENERATED_DATA}/zhiyi.syllables"
 )
 add_custom_command(
@@ -96,13 +115,29 @@ add_custom_command(
             "${CMAKE_SOURCE_DIR}/scripts/build_dictionary.py"
             --source "${CMAKE_SOURCE_DIR}/vendor/data/pinyin.dict.db.zip"
             --output-dir "${ZHIYI_GENERATED_DATA}"
+            --additions "${CMAKE_SOURCE_DIR}/vendor/data/pinyin_additions.tsv"
+            --letter-words "${CMAKE_SOURCE_DIR}/vendor/data/pinyin_letter_words.tsv"
+            --repair-script "${CMAKE_SOURCE_DIR}/scripts/repair_pinyin_dictionary.py"
             --quiet
     DEPENDS "${CMAKE_SOURCE_DIR}/scripts/build_dictionary.py"
+            "${CMAKE_SOURCE_DIR}/scripts/repair_pinyin_dictionary.py"
             "${CMAKE_SOURCE_DIR}/vendor/data/pinyin.dict.db.zip"
+            "${CMAKE_SOURCE_DIR}/vendor/data/pinyin_additions.tsv"
+            "${CMAKE_SOURCE_DIR}/vendor/data/pinyin_letter_words.tsv"
     COMMENT "Generating Linux runtime dictionaries from the upstream lexicon"
     VERBATIM
 )
 add_custom_target(zhiyi-dictionaries ALL DEPENDS ${ZHIYI_DICT_FILES})
+file(MAKE_DIRECTORY "${ZHIYI_GENERATED_DATA}/schemas")
+foreach(DATA_FILE punctuation.json symbols.json english.words.tsv uv_chars.tsv)
+    configure_file("${CMAKE_SOURCE_DIR}/vendor/data/${DATA_FILE}"
+        "${ZHIYI_GENERATED_DATA}/${DATA_FILE}" COPYONLY)
+endforeach()
+file(GLOB ZHIYI_SCHEMA_FILES "${CMAKE_SOURCE_DIR}/vendor/schemas/*.json")
+foreach(SCHEMA_FILE ${ZHIYI_SCHEMA_FILES})
+    get_filename_component(SCHEMA_NAME "${SCHEMA_FILE}" NAME)
+    configure_file("${SCHEMA_FILE}" "${ZHIYI_GENERATED_DATA}/schemas/${SCHEMA_NAME}" COPYONLY)
+endforeach()
 
 # ---- Framework-independent engine ----
 add_library(zhiyi-core STATIC
@@ -110,6 +145,14 @@ add_library(zhiyi-core STATIC
     src/core/dictionary.cpp
     src/core/pinyin.cpp
     src/core/engine.cpp
+    src/core/text_util.cpp
+    src/core/punctuation.cpp
+    src/core/phrases.cpp
+    src/core/symbols.cpp
+    src/core/glossary.cpp
+    src/core/next_words.cpp
+    src/core/u_mode.cpp
+    src/core/v_mode.cpp
 )
 set_target_properties(zhiyi-core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(zhiyi-core PUBLIC
@@ -191,48 +234,166 @@ if(BUILD_TESTING)
         endif()
     endif()
 
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/test-config/zhiyi")
+    set(ZHIYI_QUERY_ENV "XDG_CONFIG_HOME=${CMAKE_BINARY_DIR}/test-config")
+
     add_test(NAME dictionary_pinyin
         COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
                 --user "${CMAKE_BINARY_DIR}/test-user"
                 --keys nihao --expect "你好")
+    set_tests_properties(dictionary_pinyin PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
     add_test(NAME dictionary_sentence
         COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
                 --user "${CMAKE_BINARY_DIR}/test-user"
                 --keys woaini --expect "我爱你")
+    set_tests_properties(dictionary_sentence PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
     add_test(NAME dictionary_initials
         COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
                 --user "${CMAKE_BINARY_DIR}/test-user"
-                --keys nh --expect "你好")
+                --keys "nh\\N" --expect "你好")
+    set_tests_properties(dictionary_initials PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
     add_test(NAME backspace_and_commit
         COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
                 --user "${CMAKE_BINARY_DIR}/test-user"
                 --keys "nihao\\B\\B\\S" --expect "你好")
+    set_tests_properties(backspace_and_commit PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
     add_test(NAME commit_first_candidate
         COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
                 --user "${CMAKE_BINARY_DIR}/test-user"
                 --keys "nihao\\S" --expect-commit "你好")
+    set_tests_properties(commit_first_candidate PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
     add_test(NAME chinese_punctuation
         COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
                 --user "${CMAKE_BINARY_DIR}/test-user"
                 --keys "," --expect-commit "，")
+    set_tests_properties(chinese_punctuation PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
     add_test(NAME select_by_digit
         COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
                 --user "${CMAKE_BINARY_DIR}/test-user"
                 --keys "nihao1" --expect-commit "你好")
+    set_tests_properties(select_by_digit PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
     # English mode must emit verbatim ASCII: fcitx's global fcitx-punc module
     # otherwise converts ',' to '，' regardless of the IME's English state.
     add_test(NAME english_mode_punctuation
         COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
                 --user "${CMAKE_BINARY_DIR}/test-user"
                 --keys "\\T," --expect-commit ",")
+    set_tests_properties(english_mode_punctuation PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
     add_test(NAME english_mode_ascii
         COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
                 --user "${CMAKE_BINARY_DIR}/test-user"
                 --keys "\\Tabc.1" --expect-commit "abc.1")
+    set_tests_properties(english_mode_ascii PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
     add_test(NAME punctuation_round_trip
         COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
                 --user "${CMAKE_BINARY_DIR}/test-user"
                 --keys "\\T,\\T," --expect-commit ",，")
+    set_tests_properties(punctuation_round_trip PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
+
+    # ---- Batch 1-3 feature tests ----
+    foreach(CFG fuzzy shuangpin shoudao autopair)
+        file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/test-config-${CFG}/zhiyi")
+    endforeach()
+    file(WRITE "${CMAKE_BINARY_DIR}/test-config-fuzzy/zhiyi/config.json"
+        "{\"fuzzy\": 17}")
+    file(WRITE "${CMAKE_BINARY_DIR}/test-config-shuangpin/zhiyi/config.json"
+        "{\"shuangpin\": \"xiaohe\"}")
+    file(WRITE "${CMAKE_BINARY_DIR}/test-config-shoudao/zhiyi/config.json"
+        "{\"shuangpin\": \"shoudao\"}")
+    file(WRITE "${CMAKE_BINARY_DIR}/test-config-autopair/zhiyi/config.json"
+        "{\"auto_pair\": true}")
+
+    add_test(NAME typo_correction
+        COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
+                --user "${CMAKE_BINARY_DIR}/test-user"
+                --keys "nihoa1" --expect-commit "你好")
+    set_tests_properties(typo_correction PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
+    add_test(NAME letter_word
+        COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
+                --user "${CMAKE_BINARY_DIR}/test-user"
+                --keys "upan1" --expect-commit "U盘")
+    set_tests_properties(letter_word PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
+    add_test(NAME u_mode_strokes
+        COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
+                --user "${CMAKE_BINARY_DIR}/test-user"
+                --keys "uspnp1" --expect-commit "少")
+    set_tests_properties(u_mode_strokes PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
+    add_test(NAME v_mode_numbers
+        COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
+                --user "${CMAKE_BINARY_DIR}/test-user"
+                --keys "v123a" --expect-commit "一百二十三")
+    set_tests_properties(v_mode_numbers PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
+    add_test(NAME v_mode_formula
+        COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
+                --user "${CMAKE_BINARY_DIR}/test-user"
+                --keys "v1+2*3\\S" --expect-commit "7")
+    set_tests_properties(v_mode_formula PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
+    add_test(NAME symbol_menu_emoji
+        COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
+                --user "${CMAKE_BINARY_DIR}/test-user"
+                --keys "/bq1" --expect-commit "😀")
+    set_tests_properties(symbol_menu_emoji PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
+    add_test(NAME symbol_follow
+        COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
+                --user "${CMAKE_BINARY_DIR}/test-user"
+                --keys "shang2" --expect-commit "↑")
+    set_tests_properties(symbol_follow PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
+    add_test(NAME fuzzy_pinyin
+        COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
+                --user "${CMAKE_BINARY_DIR}/test-user-fuzzy"
+                --keys "zongguo1" --expect-commit "中国")
+    set_tests_properties(fuzzy_pinyin PROPERTIES
+        ENVIRONMENT "XDG_CONFIG_HOME=${CMAKE_BINARY_DIR}/test-config-fuzzy")
+    add_test(NAME shuangpin_reading_gate_fhan
+        COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
+                --user "${CMAKE_BINARY_DIR}/test-user-sp"
+                --keys "fhan" --expect "方案" --reject "反感")
+    set_tests_properties(shuangpin_reading_gate_fhan PROPERTIES
+        ENVIRONMENT "XDG_CONFIG_HOME=${CMAKE_BINARY_DIR}/test-config-shuangpin")
+    add_test(NAME shuangpin_reading_gate_vuqi
+        COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
+                --user "${CMAKE_BINARY_DIR}/test-user-sp"
+                --keys "vuqi" --expect "筑起" --reject "竹签")
+    set_tests_properties(shuangpin_reading_gate_vuqi PROPERTIES
+        ENVIRONMENT "XDG_CONFIG_HOME=${CMAKE_BINARY_DIR}/test-config-shuangpin")
+    add_test(NAME shuangpin_completion_vuq
+        COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
+                --user "${CMAKE_BINARY_DIR}/test-user-sp"
+                --keys "vuq" --expect "竹签")
+    set_tests_properties(shuangpin_completion_vuq PROPERTIES
+        ENVIRONMENT "XDG_CONFIG_HOME=${CMAKE_BINARY_DIR}/test-config-shuangpin")
+    add_test(NAME shuangpin_mixed_initials
+        COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
+                --user "${CMAKE_BINARY_DIR}/test-user-sp"
+                --keys "zgrm1" --expect-commit "中国人民")
+    set_tests_properties(shuangpin_mixed_initials PROPERTIES
+        ENVIRONMENT "XDG_CONFIG_HOME=${CMAKE_BINARY_DIR}/test-config-shuangpin")
+    add_test(NAME shoudao_shuangpin
+        COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
+                --user "${CMAKE_BINARY_DIR}/test-user-sd"
+                --keys "nihd\\S" --expect-commit "你好")
+    set_tests_properties(shoudao_shuangpin PROPERTIES
+        ENVIRONMENT "XDG_CONFIG_HOME=${CMAKE_BINARY_DIR}/test-config-shoudao")
+    add_test(NAME auto_space
+        COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
+                --user "${CMAKE_BINARY_DIR}/test-user-space"
+                --keys "\\Thello1\\Tnihao\\S" --expect-commit "hello 你好")
+    set_tests_properties(auto_space PROPERTIES ENVIRONMENT "${ZHIYI_QUERY_ENV}")
+    add_test(NAME auto_pair
+        COMMAND zhiyi-query --data "${ZHIYI_GENERATED_DATA}"
+                --user "${CMAKE_BINARY_DIR}/test-user-pair"
+                --surround-before "" --surround-after ""
+                --keys "(" --expect-commit "（）")
+    set_tests_properties(auto_pair PROPERTIES
+        ENVIRONMENT "XDG_CONFIG_HOME=${CMAKE_BINARY_DIR}/test-config-autopair")
+
+    add_executable(zhiyi-feature-test tools/engine_features_test.cpp)
+    target_link_libraries(zhiyi-feature-test PRIVATE zhiyi-core)
+    target_include_directories(zhiyi-feature-test PRIVATE "${CMAKE_SOURCE_DIR}/src")
+    target_compile_definitions(zhiyi-feature-test PRIVATE
+        ZHIYI_TEST_DATA_DIR="${ZHIYI_GENERATED_DATA}")
+    add_dependencies(zhiyi-feature-test zhiyi-dictionaries)
+    add_test(NAME engine_features COMMAND zhiyi-feature-test)
 
     if(ZHIYI_ENABLE_FCITX5 AND TARGET Fcitx5::Module::TestFrontend)
         # End-to-end test of the real fcitx5 addon .so inside an in-process
@@ -309,6 +470,8 @@ install(FILES "${CMAKE_SOURCE_DIR}/vendor/data/default.json"
               "${CMAKE_SOURCE_DIR}/vendor/data/punctuation.json"
               "${CMAKE_SOURCE_DIR}/vendor/data/themes.json"
               "${CMAKE_SOURCE_DIR}/vendor/data/english.words.tsv"
+              "${CMAKE_SOURCE_DIR}/vendor/data/symbols.json"
+              "${CMAKE_SOURCE_DIR}/vendor/data/uv_chars.tsv"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/zhiyi/data")
 # Fcitx4 classic-ui skins ported from the Qingjian project (GPL-3.0-or-later):
 # /usr/share/fcitx/skin/<id>/fcitx_skin.conf + PNGs, selectable in fcitx

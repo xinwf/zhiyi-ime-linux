@@ -27,6 +27,7 @@ __pycache__/
 # Runtime dictionaries generated from vendor/data/pinyin.dict.db.zip
 zhiyi.dict.bin
 zhiyi.initials.bin
+zhiyi.short.bin
 zhiyi.syllables
 
 # Editors / OS

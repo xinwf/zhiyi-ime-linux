@@ -114,14 +114,32 @@ zhiyi::Key make_key(const Key& key) {
             case FcitxKey_Prior:
             case FcitxKey_KP_Prior:
             case FcitxKey_Up:
-            case FcitxKey_minus:
                 result.kind = zhiyi::KeyKind::kPageUp;
                 break;
             case FcitxKey_Next:
             case FcitxKey_KP_Next:
             case FcitxKey_Down:
-            case FcitxKey_equal:
                 result.kind = zhiyi::KeyKind::kPageDown;
+                break;
+            case FcitxKey_Left:
+                result.kind = zhiyi::KeyKind::kLeft;
+                break;
+            case FcitxKey_Right:
+                result.kind = zhiyi::KeyKind::kRight;
+                break;
+            case FcitxKey_Delete:
+                result.kind = zhiyi::KeyKind::kDelete;
+                break;
+            case FcitxKey_Home:
+                result.kind = zhiyi::KeyKind::kHome;
+                break;
+            case FcitxKey_End:
+                result.kind = zhiyi::KeyKind::kEnd;
+                break;
+            case FcitxKey_minus:
+            case FcitxKey_equal:
+                result.kind = zhiyi::KeyKind::kChar;
+                result.ch = static_cast<char>(sym);
                 break;
             default:
                 if (sym >= 0x20 && sym <= 0x7e) {
@@ -153,8 +171,19 @@ class ZhiyiAddon;
 // for mouse clicks; keyboard selection goes through Engine::process instead.
 class ZhiyiCandidateWord : public CandidateWord {
 public:
-    ZhiyiCandidateWord(ZhiyiAddon* addon, std::size_t index, std::string text)
-        : CandidateWord(Text(std::move(text))), addon_(addon), index_(index) {}
+    ZhiyiCandidateWord(ZhiyiAddon* addon, std::size_t index, std::string text,
+                       const std::string& comment = {})
+        : CandidateWord(buildText(std::move(text), comment)), addon_(addon), index_(index) {}
+
+    static Text buildText(std::string text, const std::string& comment) {
+        Text result;
+        result.append(std::move(text));
+        if (!comment.empty()) {
+            result.append(" " + comment,
+                          TextFormatFlag::None);
+        }
+        return result;
+    }
 
     void select(InputContext* inputContext) const override;
 
@@ -303,7 +332,12 @@ void ZhiyiAddon::stopConfigMonitor() {
 void ZhiyiAddon::selectCandidate(InputContext* inputContext,
                                  std::size_t index) {
     const std::string text = engine_.select_visible(index);
-    if (text.empty()) return;
+    if (text.empty()) {
+        // Category selection only navigates inside the symbol menu (or the
+        // candidate was not selectable); still refresh the panel.
+        updateUI(inputContext);
+        return;
+    }
     inputContext->commitString(text);
     inputContext->inputPanel().reset();
     inputContext->updateUserInterface(UserInterfaceComponent::InputPanel);
@@ -345,9 +379,14 @@ void ZhiyiAddon::updateUI(InputContext* inputContext) {
                                 ? CandidateLayoutHint::Horizontal
                                 : CandidateLayoutHint::Vertical);
         std::size_t index = 0;
+        const int highlight = engine_.highlight();
         for (const auto& candidate : engine_.visible_candidates()) {
-            list->append(std::make_unique<ZhiyiCandidateWord>(this, index,
-                                                              candidate.text));
+            std::string shown = candidate.display.empty()
+                                    ? candidate.text
+                                    : candidate.display;
+            if (highlight == static_cast<int>(index)) shown = "▸ " + shown;
+            list->append(std::make_unique<ZhiyiCandidateWord>(
+                this, index, shown, candidate.comment));
             ++index;
         }
         panel.setCandidateList(std::move(list));
@@ -368,11 +407,30 @@ void ZhiyiAddon::keyEvent(const InputMethodEntry& entry, KeyEvent& event) {
         return;
     }
 
-    const zhiyi::Key key = make_key(event.key());
+    zhiyi::Key key = make_key(event.key());
+    const auto& surrounding = inputContext->surroundingText();
+    if (surrounding.isValid()) {
+        const std::string& text = surrounding.text();
+        unsigned cursor = surrounding.cursor();
+        if (cursor <= text.size() &&
+            (text.empty() || (static_cast<unsigned char>(text[cursor]) & 0xC0) != 0x80)) {
+            key.has_surrounding = true;
+            key.surrounding_before = text.substr(0, cursor);
+            key.surrounding_after = text.substr(cursor);
+        }
+    }
     const auto result = engine_.process(key);
 
     if (!result.commit.empty()) {
         inputContext->commitString(result.commit);
+        if (result.caret_move != 0) {
+            const KeySym sym = result.caret_move < 0 ? FcitxKey_Left : FcitxKey_Right;
+            const int count = result.caret_move < 0 ? -result.caret_move
+                                                    : result.caret_move;
+            for (int i = 0; i < count; ++i) {
+                inputContext->forwardKey(Key(sym), false);
+            }
+        }
         inputContext->inputPanel().reset();
         inputContext->updateUserInterface(UserInterfaceComponent::InputPanel);
         event.filterAndAccept();

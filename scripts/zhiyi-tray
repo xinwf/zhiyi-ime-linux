@@ -49,6 +49,24 @@ DEFAULTS = {
     'fuzzy': 0,
     'shuangpin': '',
     'layout': 'vertical',
+    'typo_correction': True,
+    'page_up_keys': '-',
+    'page_down_keys': '=',
+    'phrase_enable': True,
+    'phrase_builtin_time': True,
+    'slash_symbols': True,
+    'backspace_hold_guard': True,
+    'u_mode': True,
+    'v_mode': True,
+    'emoji_candidates': True,
+    'symbol_follow': True,
+    'user_learning': True,
+    'user_dict_enable': True,
+    'auto_pair': False,
+    'auto_space': True,
+    'next_words': True,
+    'learning_chinese_target': '',
+    'learning_english_target': '',
 }
 FUZZY_BITS = (
     ('z_zh', 1, 'z ↔ zh'),
@@ -58,9 +76,13 @@ FUZZY_BITS = (
     ('an_ang', 16, 'an ↔ ang'),
     ('en_eng', 32, 'en ↔ eng'),
     ('in_ing', 64, 'in ↔ ing'),
+    ('l_r', 128, 'l ↔ r'),
+    ('f_h', 256, 'f ↔ h'),
+    ('wang_huang', 512, 'wang ↔ huang'),
 )
 SHUANGPIN = (('', '全拼'), ('xiaohe', '小鹤'), ('ziranma', '自然码'),
-             ('microsoft', '微软'), ('sogou', '搜狗'), ('abc', 'ABC'))
+             ('microsoft', '微软'), ('sogou', '搜狗'), ('abc', 'ABC'),
+             ('shoudao', '首道'))
 LAYOUTS = (('vertical', '竖排'), ('horizontal', '横排'))
 BOOLEAN_KEYS = (
     ('chinese_punctuation', '中文标点'),
@@ -68,6 +90,20 @@ BOOLEAN_KEYS = (
     ('enable_initials', '简拼'),
     ('enable_sentence', '组句'),
     ('default_english', '默认英文'),
+    ('typo_correction', '拼音纠错'),
+    ('phrase_enable', '快捷短语'),
+    ('phrase_builtin_time', '内置日期时间'),
+    ('slash_symbols', '斜杠符号菜单'),
+    ('backspace_hold_guard', '长按退格只删拼音'),
+    ('u_mode', 'U 模式'),
+    ('v_mode', 'V 模式'),
+    ('emoji_candidates', '符号与表情'),
+    ('symbol_follow', '词后符号'),
+    ('user_learning', '候选学习'),
+    ('user_dict_enable', '用户词库'),
+    ('auto_pair', '成对符号'),
+    ('auto_space', '自动空格'),
+    ('next_words', '联想词'),
 )
 
 log = logging.getLogger('zhiyi-tray')

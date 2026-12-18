@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "dict_format.h"
@@ -12,7 +13,10 @@ namespace zhiyi {
 struct DictCandidate {
     std::string text;
     std::string code;
+    std::string syllables;  // colon separated, e.g. "ni:hao"
     std::int32_t freq = 0;
+    std::uint16_t flags = 0;
+    std::uint32_t entry_index = 0;
 };
 
 // Read-only mmap'ed view over a generated dictionary file.
@@ -36,11 +40,15 @@ public:
     // keeps this cheap even for short prefixes.
     std::vector<DictCandidate> prefix(const std::string& prefix, std::size_t limit) const;
 
-    // Longest code in the dictionary that is a prefix of `input`, plus its
-    // best candidate. Used by the greedy sentence composer.
-    bool longest_prefix_word(const std::string& input, std::size_t* consumed,
-                             DictCandidate* out) const;
+    // One specific entry by its main dictionary index (used by the short index).
+    bool candidate_at(std::uint32_t index, DictCandidate* out) const;
 
+    // Short index (abbreviation / mixed / prefix keys). Loaded separately via
+    // open_short(); postings point into the main dictionary.
+    bool open_short(const std::string& path);
+    void close_short();
+    bool has_short() const { return short_data_ != nullptr; }
+    std::vector<DictCandidate> short_lookup(const std::string& key, std::size_t limit) const;
     bool has_code(const std::string& code) const;
 
 private:
@@ -51,8 +59,17 @@ private:
     std::size_t count_ = 0;
     std::size_t strings_size_ = 0;
 
+    const char* short_data_ = nullptr;
+    std::size_t short_size_ = 0;
+    const ShortEntry* short_entries_ = nullptr;
+    const std::uint32_t* short_postings_ = nullptr;
+    const char* short_strings_ = nullptr;
+    std::size_t short_count_ = 0;
+
     std::string code_at(const DictEntry& e) const;
     std::string text_at(const DictEntry& e) const;
+    std::string syllables_at(const DictEntry& e) const;
+    bool entry_at(const DictEntry& e, std::uint32_t index, DictCandidate* out) const;
     // First entry with code >= key (byte-wise strcmp semantics).
     std::size_t lower_bound(const std::string& key) const;
 };

@@ -120,7 +120,9 @@ static void run_tests_part1(Instance* instance, const ICUUID& uuid,
     frontend->call<ITestFrontend::pushCommitExpectation>("我爱你");
     type(instance, uuid, {"w", "o", "a", "i", "n", "i", "space"});
     frontend->call<ITestFrontend::pushCommitExpectation>("你好");
-    type(instance, uuid, {"n", "h", "space"});  // initials abbreviation
+    type(instance, uuid, {"n", "i", "h", "a", "o", "1"});
+    frontend->call<ITestFrontend::pushCommitExpectation>("女孩");
+    type(instance, uuid, {"n", "h", "space"});  // initials abbreviation (top by word freq)
 
     // ---- Chinese punctuation with empty composition ----
     frontend->call<ITestFrontend::pushCommitExpectation>("，");
@@ -170,8 +172,8 @@ static void run_tests_part1(Instance* instance, const ICUUID& uuid,
         CHECK(!ic->inputPanel().candidateList());
     }
 
-    // ---- Shift+letter keeps composing ----
-    frontend->call<ITestFrontend::pushCommitExpectation>("n");
+    // ---- Shift+letter is an inline uppercase literal segment ----
+    frontend->call<ITestFrontend::pushCommitExpectation>("N");
     type(instance, uuid, {"Shift+n", "Return"});
 
     // ---- config hot reload via inotify ----
