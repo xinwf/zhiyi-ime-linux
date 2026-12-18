@@ -179,8 +179,9 @@ public:
         Text result;
         result.append(std::move(text));
         if (!comment.empty()) {
-            result.append(" " + comment,
-                          TextFormatFlag::None);
+            // Default format flag differs across Fcitx 5 versions (NoFlag /
+            // None); omitting it keeps this compatible with all releases.
+            result.append(" " + comment);
         }
         return result;
     }
